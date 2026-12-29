@@ -1,0 +1,10 @@
+{ 
+    "style": { 
+        "functions": "camelCase",
+        "variables": "camelCase",
+        "members": "camelCase",
+        "formatting": true,
+        "importOrder": "module",
+        "unusedImports": true 
+    }
+}
