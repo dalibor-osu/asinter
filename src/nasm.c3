@@ -1,3 +1,4 @@
+// #thanksClaude
 module asinter @feat(POSIX);
 import std::io, std::os::process;
 
