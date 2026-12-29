@@ -1,6 +1,13 @@
 # asinter
 A simple assembly "interpreter" for x64 Linux.
 
+<p align="center">
+  <img width="578" height="468" alt="image" src="https://github.com/user-attachments/assets/889100e9-287a-450b-8ee3-2a8310262c8c" />
+  <p align="center">
+    This example creates a variable called path, then uses it to create a file using `creat` syscall, closes it using its `fd` and `close` syscall, then deletes it using `unlink` syscall.
+  </p>
+</p>
+
 ## Usage
 
 - Clone repo
