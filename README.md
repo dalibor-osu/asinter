@@ -35,7 +35,7 @@ These are then prepended in each line assembly, so they can be referenced using 
 
 Built in functions are called with `.` prefix. These are available for now:
 
-`.exit` - exists the app
-`.printVars` - prints declared variables (theres currently no way to clear them, they can be overwritten tho)
-`.getReg` - prints a value of a register (example: `.getReg rax`)
-`.string` - described in a section above
+- `.exit` - exists the app
+- `.printVars` - prints declared variables (theres currently no way to clear them, they can be overwritten tho)
+- `.getReg` - prints a value of a register (example: `.getReg rax`)
+- `.string` - described in a section above
