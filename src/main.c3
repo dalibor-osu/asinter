@@ -9,103 +9,92 @@ const int PTRACE_SETREGS = 13;
 const int PTRACE_CONT = 7;
 const int REG_BYTES = 64 / 8; // 64 bit
 
-struct UserRegs {
-    ulong r15;
-    ulong r14;
-    ulong r13;
-    ulong r12;
-    ulong rbp;
-    ulong rbx;
-    ulong r11;
-    ulong r10;
-    ulong r9;
-    ulong r8;
-    ulong rax;
-    ulong rcx;
-    ulong rdx;
-    ulong rsi;
-    ulong rdi;
-    ulong origRax;
-    ulong rip;
-    ulong cs;
-    ulong eflags;
-    ulong rsp;
-    ulong ss;
-    ulong fsBase;
-    ulong gsBase;
-    ulong ds;
-    ulong es;
-    ulong fs;
-    ulong gs;
+excuse INVALID_WAITPID_STATUS;
+fn void? verifyWaitpidStoppedStatus(CInt received, CInt expected) {
+    if (!posix::wIFSTOPPED(received)) {
+        io::printn("waitpid failed: status is not STOPPED");
+        return INVALID_WAITPID_STATUS~;
+    }
+
+    if (posix::wSTOPSIG(received) != expected) {
+        io::printfn("waitpid failed: signal is not the expected one: %d", expected);
+        return INVALID_WAITPID_STATUS~;
+    }
 }
 
-fn void UserRegs.zeroGeneralPurpose(&self) {
-    self.r15 = 0;
-    self.r14 = 0;
-    self.r13 = 0;
-    self.r12 = 0;
-    self.r11 = 0;
-    self.r10 = 0;
-    self.r9 = 0;
-    self.r8 = 0;
-    self.rax = 0;
-    self.rbx = 0;
-    self.rcx = 0;
-    self.rdx = 0;
-    self.rsi = 0;
-    self.rdi = 0;
-    self.rbp = 0;
+excuse OP_TOO_LONG;
+fn void? processAssembly(String src, SubProcess* subProcess) => @pool() {
+    char[]? bytes = assemble(tmem, src, org: (ulong)subProcess.code);
+    if (catch err = bytes) {
+        io::printfn("Failed to assemble source | %s", err);
+        return ASSEMBLY_FAILED~;
+    }
+
+    if (bytes.len >= subProcess.codeSize) {
+        io::printfn("Operation is too long | %s", toHex(tmem, bytes));
+        return OP_TOO_LONG~;
+    }
+
+    libc::memcpy(subProcess.code, bytes.ptr, bytes.len * char::size);
+    libc::memset(subProcess.code + bytes.len * char::size, 0xCC, 1);
+
+    subProcess.regs.rip = (ulong)subProcess.code;
+    subProcess.setRegs()!;
+    subProcess.cont()!;
+
+    CInt? instructionStatus = subProcess.waitpid();
+    if (catch err = instructionStatus) {
+        io::printn("waitpid returned an error");
+        return err~;
+    }
+
+    verifyWaitpidStoppedStatus(instructionStatus, libc::SIGTRAP)!;
+    subProcess.loadRegs()!;
+}
+
+fn String buildSourceWithVariables(Allocator allocator, SubProcess* subProcess, String source) => @pool() {
+    DString builder;
+    builder.init(tmem);
+    subProcess.vars.@each(; key, value) {
+        do {
+            if (value.type != STRING) break;
+            String append = string::format(tmem, "%s equ %s\n", key, value.address);
+            builder.append(append);
+        } while (false);
+    };
+    builder.append(source);
+    return builder.copy_str(allocator);
 }
 
 fn int main(String[] args) {
+    // Create and start sub process that automatically stops
     SubProcess subProcess;
     if (catch subProcess.init()) return 1;
     if (catch subProcess.start()) return 1;
+    defer subProcess.deinit();
 
-    CInt? waitStatus = subProcess.waitPidCheck();
+    // Wait for the subprocess to return a stop status
+    CInt? waitStatus = subProcess.waitpid();
     if (catch err = waitStatus) {
-        io::printfn("waitPidCheck returned an error | %s", err);
+        io::printfn("waitpid returned an error | %s", err);
         return 1;
     }
 
-    if (!posix::wIFSTOPPED(waitStatus)) {
-        io::printn("waitpid failed: status is not STOPPED");
-        return 1;
-    }
+    if (catch verifyWaitpidStoppedStatus(waitStatus, libc::SIGSTOP)) return 1;
 
-    if (posix::wSTOPSIG(waitStatus) != libc::SIGSTOP) {
-        io::printn("waitpid failed: signal is not SIGSTOP");
-        return 1;
-    }
-
+    // Set PTRACE_O_EXITKILL so when the main process exits, the subprocess doesn't hang
     CLong pTraceResult = ptrace(0x4200, subProcess.pid, null, (void*)0x100000);
     if (pTraceResult == -1) {
         io::printn("Failed calling ptrace:PTRACE_SETOPTIONS:PTRACE_O_EXITKILL");
         return 1;
     }
 
-    UserRegs subProcessRegs;
-    pTraceResult = ptrace(PTRACE_GETREGS, subProcess.pid, null, &subProcessRegs);
-    if (pTraceResult == -1) {
-        io::printn("Failed calling ptrace:PTRACE_GETREGS");
-        return 1;
-    }
-
-    subProcessRegs.zeroGeneralPurpose();
-    subProcessRegs.rsp = (ulong)subProcess.stack + subProcess.stackSize;
-    subProcessRegs.origRax = (ulong)-1;
-
-    pTraceResult = ptrace(PTRACE_SETREGS, subProcess.pid, null, &subProcessRegs);
-    if (pTraceResult == -1) {
-        io::printn("Failed calling ptrace:PTRACE_SETREGS");
-        return 1;
-    }
-
-    pTraceResult = ptrace(PTRACE_CONT, subProcess.pid, null, null);
-    if (pTraceResult == -1) {
-        io::printn("Failed calling ptrace:PTRACE_SETREGS");
-        return 1;
-    }
+    // Initialize subprocess' registers
+    if (catch subProcess.loadRegs()) return 1;
+    subProcess.regs.zeroGeneralPurpose();
+    subProcess.regs.rsp = (ulong)subProcess.stack + subProcess.stackSize;
+    subProcess.regs.origRax = (ulong)-1;
+    if (catch subProcess.setRegs()) return 1;
 
     io::printn("Welcome to asinter. Start typing assembly to run it:");
     while MAIN: (true) {
@@ -119,73 +108,22 @@ fn int main(String[] args) {
 
             line = line.trim();
             if (line.len < 1) continue MAIN;
-            if (checkBuiltIn(line, &subProcessRegs, &subProcess)) continue MAIN;
+            if (checkBuiltIn(line, &subProcess)) continue MAIN;
 
-            DString builder;
-            builder.init(tmem);
-            subProcess.vars.@each(; key, value) {
-                if (value.type != STRING) continue;
-                String append = string::format(tmem, "%s equ %s\n", key, value.address);
-                builder.append(append);
-            };
-            builder.append(line);
-
-            char[]? bytes = assemble(tmem, builder.copy_str(tmem), org: (ulong)subProcess.code);
-            if (catch err = bytes) {
-                io::printfn("Failed to assemble line | %s", err);
-                continue;
-            }
-
-            String hex = toHex(tmem, bytes);
-            if (bytes.len >= subProcess.codeSize) {
-                io::printfn("Operation is too long | %s", hex);
-                continue;
-            }
-
-            libc::memcpy(subProcess.code, bytes.ptr, bytes.len * char::size);
-            libc::memset(subProcess.code + bytes.len * char::size, 0xCC, 1);
-
-            subProcessRegs.rip = (ulong)subProcess.code;
-
-            pTraceResult = ptrace(PTRACE_SETREGS, subProcess.pid, null, &subProcessRegs);
-            if (pTraceResult == -1) {
-                io::printn("Failed calling ptrace:PTRACE_SETREGS");
-                return 1;
-            }
-
-            pTraceResult = ptrace(PTRACE_CONT, subProcess.pid, null, null);
-            if (pTraceResult == -1) {
-                io::printn("Failed calling ptrace:PTRACE_SETREGS");
-                return 1;
-            }
-
-            CInt? instructionStatus = subProcess.waitPidCheck();
-            if (catch err = instructionStatus) {
-                io::printn("waitPidCheck returned an error");
-                return 1;
-            }
-
-            if (!posix::wIFSTOPPED(instructionStatus)) {
-                io::printn("waitpid failed: status is not STOPPED");
-                return 1;
-            }
-
-            if (posix::wSTOPSIG(instructionStatus) != libc::SIGTRAP) {
-                io::printn("waitpid failed: signal is not SIGSTOP");
-                return 1;
-            }
-
-            pTraceResult = ptrace(PTRACE_GETREGS, subProcess.pid, null, &subProcessRegs);
-            if (pTraceResult == -1) {
-                io::printn("Failed calling ptrace:PTRACE_GETREGS");
-                return 1;
+            String source = buildSourceWithVariables(tmem, &subProcess, line);
+            if (catch err = processAssembly(source, &subProcess)) {
+                switch (err) {
+                    case OP_TOO_LONG:     nextcase;
+                    case ASSEMBLY_FAILED: continue MAIN;
+                    default:              return 1;
+                }
             }
         };
     }
     return 0;
 }
 
-fn bool checkBuiltIn(String line, UserRegs* regs, SubProcess* proc) => @pool() {
+fn bool checkBuiltIn(String line, SubProcess* proc) => @pool() {
     String[] split = line.split(tmem, " ", skip_empty: true);
     if (split.len == 0 || split[0].trim().len == 0) return false;
 
@@ -206,7 +144,7 @@ fn bool checkBuiltIn(String line, UserRegs* regs, SubProcess* proc) => @pool() {
                 io::printn("Too many arguments provided");
                 break;
             }
-            printReg(regs, split[1].trim());
+            printReg(&proc.regs, split[1].trim());
         case "printVars":
             toReturn = true;
             if (split.len > 1) {
@@ -234,13 +172,37 @@ fn bool checkBuiltIn(String line, UserRegs* regs, SubProcess* proc) => @pool() {
             builder.init(tmem);
             builder.append(stringSplit[2].trim());
             builder.append('\0');
-            char[] value = (char[])builder.copy_str(mem);
+            String str = builder.copy_str(mem);
+            char[] value = (char[])str;
             usz size = value.len * char::size;
+            usz remainingSize = proc.dataSize - proc.dataOffset;
+            String varKey = stringSplit[1].trim().copy(mem);
+
+            if (size > remainingSize) {
+                io::printfn("Not enough space on data heap. Remaining size %d bytes", remainingSize);
+                mem::free(value.ptr);
+                break;
+            }
+
 
             Variable v = { .type = STRING, .address = proc.data + proc.dataOffset, .size = size };
+            String testSource = string::format(tmem, "%s equ %s\nnop", varKey, v.address);
+            if (catch err = assemble(tmem, testSource)) {
+                str.free(mem);
+                varKey.free(mem);
+                io::printfn("Invalid variable. Make sure the variable name is not a nasm instruction or keyword.");
+                break;
+            }
+
             proc.dataOffset += size;
             proc.vars.set(stringSplit[1].trim().copy(mem), v);
             libc::memcpy(v.address, value.ptr, size);
+            io::printfn(
+                "Successfully saved variable %s at address 0x%x. Remaming data heap size: %d bytes",
+                stringSplit[1].trim(),
+                v.address,
+                proc.dataSize - proc.dataOffset
+            );
         case "exit":
             io::printn("Quiting...");
             os::exit(0);

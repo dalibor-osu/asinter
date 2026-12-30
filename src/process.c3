@@ -9,7 +9,57 @@ import std::collections::map;
 extern fn CInt fork();
 extern fn CLong ptrace(usz ptraceRequest, Pid_t pid, void* addr, void* data);
 
-excuse MAP_FAILED;
+excuse MAP_FAILED, FORK_ERROR, WAIT_ERROR;
+
+const int TRACEME = 0;
+
+struct UserRegs {
+    ulong r15;
+    ulong r14;
+    ulong r13;
+    ulong r12;
+    ulong rbp;
+    ulong rbx;
+    ulong r11;
+    ulong r10;
+    ulong r9;
+    ulong r8;
+    ulong rax;
+    ulong rcx;
+    ulong rdx;
+    ulong rsi;
+    ulong rdi;
+    ulong origRax;
+    ulong rip;
+    ulong cs;
+    ulong eflags;
+    ulong rsp;
+    ulong ss;
+    ulong fsBase;
+    ulong gsBase;
+    ulong ds;
+    ulong es;
+    ulong fs;
+    ulong gs;
+}
+
+fn void UserRegs.zeroGeneralPurpose(&self) {
+    self.r15 = 0;
+    self.r14 = 0;
+    self.r13 = 0;
+    self.r12 = 0;
+    self.r11 = 0;
+    self.r10 = 0;
+    self.r9 = 0;
+    self.r8 = 0;
+    self.rax = 0;
+    self.rbx = 0;
+    self.rcx = 0;
+    self.rdx = 0;
+    self.rsi = 0;
+    self.rdi = 0;
+    self.rbp = 0;
+}
 
 enum VariableType {
     STRING,
@@ -32,6 +82,7 @@ struct SubProcess {
     usz dataOffset;
     HashMap{String, Variable} vars;
     Pid_t pid;
+    UserRegs regs;
 }
 
 fn void? SubProcess.init(&self) {
@@ -64,9 +115,29 @@ fn void? SubProcess.init(&self) {
     self.vars.init(mem);
 }
 
-const int TRACEME = 0;
+fn void SubProcess.deinit(&self) {
+    mem::free(self.code);
+    self.codeSize = 0;
 
-excuse FORK_ERROR;
+    mem::free(self.stack);
+    self.stackSize = 0;
+
+    mem::free(self.data);
+    self.dataSize = 0;
+    self.dataOffset = 0;
+
+    self.vars.@each(; key, value) {
+        key.free(mem);
+        if (value.type == STRING) {
+            mem::free(value.address);
+        }
+    };
+
+    self.vars.free();
+    self.pid = -1;
+    self.regs = { };
+}
+
 fn void? SubProcess.start(&self) {
     Pid_t pid = fork();
     if (pid == -1) {
@@ -84,8 +155,7 @@ fn void? SubProcess.start(&self) {
     libc::_exit(0);
 }
 
-excuse WAIT_ERROR;
-fn CInt? SubProcess.waitPidCheck(&self) {
+fn CInt? SubProcess.waitpid(&self) {
     CInt status;
     Pid_t pid = posix::waitpid(self.pid, &status, 0);
 
@@ -95,4 +165,29 @@ fn CInt? SubProcess.waitPidCheck(&self) {
     }
 
     return status;
+}
+
+fn void? SubProcess.cont(&self) {
+    CLong pTraceResult = ptrace(PTRACE_CONT, self.pid, null, null);
+    if (pTraceResult == -1) {
+        io::printn("Failed calling ptrace:PTRACE_SETREGS");
+        return PTRACE_ERROR~;
+    }
+}
+
+excuse PTRACE_ERROR;
+fn void? SubProcess.loadRegs(&self) {
+    CLong pTraceResult = ptrace(PTRACE_GETREGS, self.pid, null, &self.regs);
+    if (pTraceResult == -1) {
+        io::printn("Failed calling ptrace:PTRACE_GETREGS");
+        return PTRACE_ERROR~;
+    }
+}
+
+fn void? SubProcess.setRegs(&self) {
+    CLong pTraceResult = ptrace(PTRACE_SETREGS, self.pid, null, &self.regs);
+    if (pTraceResult == -1) {
+        io::printn("Failed calling ptrace:PTRACE_SETREGS");
+        return PTRACE_ERROR~;
+    }
 }
