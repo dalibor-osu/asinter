@@ -24,6 +24,7 @@ fn void? verifyWaitpidStoppedStatus(CInt received, CInt expected) {
 
 excuse OP_TOO_LONG;
 fn void? processAssembly(String src, SubProcess* subProcess) => @pool() {
+    io::printfn("Assembling:\n%s", src);
     char[]? bytes = assemble(tmem, src, org: (ulong)subProcess.code);
     if (catch err = bytes) {
         io::printfn("Failed to assemble source | %s", err);
@@ -56,11 +57,8 @@ fn String buildSourceWithVariables(Allocator allocator, SubProcess* subProcess, 
     DString builder;
     builder.init(tmem);
     subProcess.vars.@each(; key, value) {
-        do {
-            if (value.type != STRING) break;
-            String append = string::format(tmem, "%s equ %s\n", key, value.address);
-            builder.append(append);
-        } while (false);
+        String append = string::format(tmem, "%s equ %s\n", key, value.value);
+        builder.append(append);
     };
     builder.append(source);
     return builder.copy_str(allocator);
@@ -158,8 +156,30 @@ fn bool checkBuiltIn(String line, SubProcess* proc) => @pool() {
             }
 
             proc.vars.@each(; keyVal, value) {
-                io::printfn("%s %s at 0x%x:\t%s", value.type, keyVal, value.address, (ZString)value.address);
+                if (value.type == STRING) {
+                    io::printfn("STRING %s at 0x%x:\t%s", keyVal, value.value, (ZString)value.value);
+                } else {
+                    io::printfn("%s %s:\t0x%x", value.type, keyVal, value.value);
+                }
             };
+        case "int":
+            toReturn = true;
+            String[] stringSplit = line.trim().split(tmem, " ", 3, true);
+            if (stringSplit.len != 3) {
+                io::printn("Invalid use of .int. Usege: .int <name> <value>");
+                break;
+            }
+
+            String varKey = stringSplit[1].trim().copy(mem);
+            ulong? value = stringSplit[2].trim().to_ulong();
+            if (catch err = value) {
+                varKey.free(mem);
+                io::printfn("Invalid number provided: %s | %s", stringSplit[2], err);
+                break;
+            }
+
+            Variable v = { .type = INT, .value = value, .size = 0 };
+            saveVar(varKey, v, proc);
         case "string":
             toReturn = true;
             String[] stringSplit = line.trim().split(tmem, " ", 3, true);
@@ -185,30 +205,43 @@ fn bool checkBuiltIn(String line, SubProcess* proc) => @pool() {
             }
 
 
-            Variable v = { .type = STRING, .address = proc.data + proc.dataOffset, .size = size };
-            String testSource = string::format(tmem, "%s equ %s\nnop", varKey, v.address);
-            if (catch err = assemble(tmem, testSource)) {
-                str.free(mem);
-                varKey.free(mem);
-                io::printfn("Invalid variable. Make sure the variable name is not a nasm instruction or keyword.");
-                break;
-            }
-
-            proc.dataOffset += size;
-            proc.vars.set(stringSplit[1].trim().copy(mem), v);
-            libc::memcpy(v.address, value.ptr, size);
-            io::printfn(
-                "Successfully saved variable %s at address 0x%x. Remaming data heap size: %d bytes",
-                stringSplit[1].trim(),
-                v.address,
-                proc.dataSize - proc.dataOffset
-            );
+            Variable v = { .type = STRING, .value = (ulong)(proc.data + proc.dataOffset), .size = size };
+            saveVar(varKey, v, proc, value);
         case "exit":
             io::printn("Quiting...");
             os::exit(0);
     }
 
     return toReturn;
+}
+
+fn bool saveVar(String varKey, Variable v, SubProcess* proc, char[] data = { }) {
+    String testSource = string::format(tmem, "%s equ %s\nnop", varKey, v.value);
+    if (catch err = assemble(tmem, testSource)) {
+        io::printfn("Invalid variable. Make sure the variable name is not a nasm instruction or keyword.");
+        return false;
+    }
+
+    if (v.type == STRING && data.len != v.size) {
+        io::printfn("String len is not equal to variable size");
+        return false;
+    }
+
+    proc.vars.set(varKey, v);
+
+    if (v.type == STRING) {
+        proc.dataOffset += v.size;
+        libc::memcpy((void*)v.value, data.ptr, v.size);
+    }
+
+    io::printfn(
+        "Successfully saved variable %s: 0x%x. Remaming data heap size: %d bytes",
+        varKey,
+        v.value,
+        proc.dataSize - proc.dataOffset
+    );
+
+    return true;
 }
 
 fn void printReg(UserRegs* regs, String r) {

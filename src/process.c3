@@ -67,7 +67,7 @@ enum VariableType {
 }
 
 struct Variable {
-    void* address;
+    ulong value;
     usz size;
     VariableType type;
 }
@@ -129,7 +129,7 @@ fn void SubProcess.deinit(&self) {
     self.vars.@each(; key, value) {
         key.free(mem);
         if (value.type == STRING) {
-            mem::free(value.address);
+            mem::free((void*)value.value);
         }
     };
 
